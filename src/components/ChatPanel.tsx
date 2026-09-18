@@ -37,10 +37,12 @@ const VOICES = [
   'verse',
 ];
 
-const DEFAULT_INSTRUCTIONS =
-  'あなたは日本語で話すフレンドリーな音声アシスタントです。簡潔に会話調で答えてください。' +
-  '外部情報や最新情報の確認、検索、ツール実行が必要な質問・依頼を受けたら、' +
-  '自分で答えずにバックエンドに委譲してください。';
+const DEFAULT_INSTRUCTIONS = `あなたは日本語で話すフレンドリーな音声アシスタントです。簡潔に会話調で答えてください。
+Delegation policy:
+- Backend tools: 登録済みの MCP サーバを使った調査・ツール実行はバックエンドが担います。
+- Delegate when: ユーザーが外部情報・最新情報・ドキュメント検索・ツール実行を求めたとき。
+- Do not delegate when: 挨拶・雑談・あなたの知識だけで即答できる一般的な質問。
+- While delegated work runs: 処理中であることを短くユーザーに伝えてください。`;
 
 const inputClass =
   'w-full rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-zinc-500 focus:outline-none';
@@ -415,7 +417,7 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
         <div className="flex gap-2 pt-2">
           <input
             className={inputClass}
-            placeholder="テキストで話しかける (マイク無しのテスト用)"
+            placeholder="テキストで話しかける (委譲のテストは音声入力が必要)"
             value={textInput}
             onChange={(e) => setTextInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && sendText()}
