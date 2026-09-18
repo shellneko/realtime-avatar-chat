@@ -1,32 +1,46 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RealtimeClient } from '@/realtime/realtime-client';
-import { loadMcpServers, saveMcpServers } from '@/realtime/mcp-store';
+import { LiveClient } from '@/live/live-client';
+import { loadMcpServers, saveMcpServers } from '@/live/mcp-store';
 import type {
-  ApprovalRequest,
   ConnectionState,
   LogEntry,
+  McpApproval,
   McpServerConfig,
   TranscriptEntry,
-} from '@/realtime/types';
+} from '@/live/types';
 import McpServerPanel from './McpServerPanel';
 
 const VOICES = [
   'marin',
   'cedar',
+  'gleam',
+  'meridian',
+  'quartz',
+  'ripple',
+  'willow',
+  'stone',
+  'vesper',
   'alloy',
   'ash',
   'ballad',
+  'beacon',
+  'bossa',
+  'cinder',
   'coral',
+  'delta',
   'echo',
   'sage',
   'shimmer',
+  'tempo',
   'verse',
 ];
 
 const DEFAULT_INSTRUCTIONS =
-  'あなたは日本語で話すフレンドリーな音声アシスタントです。簡潔に会話調で答えてください。';
+  'あなたは日本語で話すフレンドリーな音声アシスタントです。簡潔に会話調で答えてください。' +
+  '外部情報や最新情報の確認、検索、ツール実行が必要な質問・依頼を受けたら、' +
+  '自分で答えずにバックエンドに委譲してください。';
 
 const inputClass =
   'w-full rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-zinc-500 focus:outline-none';
@@ -36,16 +50,26 @@ interface ChatPanelProps {
   onAudioLevel(level: number): void;
 }
 
+/** 保留中の委譲タスク (バックエンドが MCP 承認を要求している状態) */
+interface PendingDelegation {
+  delegationId: string;
+  responseId: string;
+  approvals: McpApproval[];
+  decisions: Record<string, boolean>;
+}
+
 export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
-  const clientRef = useRef<RealtimeClient | null>(null);
+  const clientRef = useRef<LiveClient | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
+  const serversRef = useRef<McpServerConfig[]>([]);
 
   const [state, setState] = useState<ConnectionState>('idle');
   const [speaking, setSpeaking] = useState(false);
   const [userSpeaking, setUserSpeaking] = useState(false);
+  const [delegating, setDelegating] = useState(false);
   const [transcripts, setTranscripts] = useState<TranscriptEntry[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [pending, setPending] = useState<PendingDelegation | null>(null);
   // localStorage はクライアント専用 (本コンポーネントは ssr:false で読み込まれる)
   const [servers, setServers] = useState<McpServerConfig[]>(loadMcpServers);
   const [voice, setVoice] = useState('marin');
@@ -55,6 +79,10 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
   const [showLogs, setShowLogs] = useState(false);
 
   const connected = state === 'connected';
+
+  useEffect(() => {
+    serversRef.current = servers;
+  }, [servers]);
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -74,48 +102,94 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
     });
   }, []);
 
-  const handleServersChange = useCallback(
-    (next: McpServerConfig[]) => {
-      setServers(next);
-      saveMcpServers(next);
-      // セッション中の変更は session.update で即反映
-      if (connected) clientRef.current?.updateMcpServers(next);
+  /** client delegation: バックエンド (Responses API + MCP) で処理して結果を話させる */
+  const runDelegation = useCallback(
+    async (delegationId: string) => {
+      const client = clientRef.current;
+      if (!client) return;
+      setDelegating(true);
+      pushLog({ ts: Date.now(), kind: 'mcp', message: 'バックエンドに委譲されました' });
+      client.sendThinking(delegationId, 'バックエンドで処理中です。');
+      try {
+        const res = await fetch('/api/live/delegate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            context: client.getTranscriptContext(),
+            mcpServers: serversRef.current,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(String(data.error ?? res.status));
+        for (const t of data.toolCalls ?? []) {
+          pushLog({
+            ts: Date.now(),
+            kind: 'mcp',
+            message: `${t.type} ${t.name} (${t.serverLabel}) → ${t.status}`,
+          });
+        }
+        if (data.status === 'approval_required') {
+          setPending({
+            delegationId,
+            responseId: data.responseId,
+            approvals: data.approvals,
+            decisions: {},
+          });
+        } else {
+          client.sendCommentary(delegationId, String(data.text ?? '結果なし'));
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        pushLog({ ts: Date.now(), kind: 'error', message: `delegation 失敗: ${msg}` });
+        client.sendCommentary(
+          delegationId,
+          '申し訳ありません、バックエンドの処理に失敗しました。'
+        );
+      } finally {
+        setDelegating(false);
+      }
     },
-    [connected]
+    [pushLog]
   );
 
   const start = useCallback(async () => {
-    const client = new RealtimeClient({
+    const client = new LiveClient({
       onStateChange: setState,
       onSpeakingChange: setSpeaking,
       onUserSpeechChange: setUserSpeaking,
       onAudioLevel,
       onTranscript: upsertTranscript,
       onLog: pushLog,
-      onApprovalRequest: (req) => setApprovals((prev) => [...prev, req]),
+      onDelegationCreated: (id) => void runDelegation(id),
     });
     clientRef.current = client;
     setTranscripts([]);
-    setApprovals([]);
+    setPending(null);
     try {
-      await client.start({
-        voice,
-        instructions: instructions.trim() || DEFAULT_INSTRUCTIONS,
-        mcpServers: servers,
-      });
+      await client.start({ voice, instructions });
     } catch {
-      // エラーはログと state=error で報告済み
       clientRef.current = null;
     }
-  }, [voice, instructions, servers, onAudioLevel, upsertTranscript, pushLog]);
+  }, [voice, instructions, onAudioLevel, upsertTranscript, pushLog, runDelegation]);
 
   const stop = useCallback(() => {
-    clientRef.current?.stop();
+    clientRef.current?.close();
     clientRef.current = null;
-    setApprovals([]);
+    setPending(null);
   }, []);
 
-  useEffect(() => () => clientRef.current?.stop(), []);
+  useEffect(
+    () => () => {
+      clientRef.current?.stop();
+    },
+    []
+  );
+
+  const handleServersChange = useCallback((next: McpServerConfig[]) => {
+    setServers(next);
+    saveMcpServers(next);
+    // client delegation ではサーバ一覧は次回の backend 呼び出しにそのまま使われる
+  }, []);
 
   const toggleMic = () => {
     const next = !micEnabled;
@@ -126,10 +200,59 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
   const sendText = () => {
     const text = textInput.trim();
     if (!text || !connected) return;
-    clientRef.current?.sendText(text);
-    upsertTranscript({ id: `text-${Date.now()}`, role: 'user', text, final: true });
+    clientRef.current?.sendTextAsUser(text);
     setTextInput('');
   };
+
+  /** 保留中の MCP 承認に回答し、バックエンドを継続する */
+  const decideApproval = useCallback(
+    async (requestId: string, approve: boolean) => {
+      if (!pending) return;
+      const decisions = { ...pending.decisions, [requestId]: approve };
+      const allAnswered = pending.approvals.every((a) => a.requestId in decisions);
+      if (!allAnswered) {
+        setPending({ ...pending, decisions });
+        return;
+      }
+      const client = clientRef.current;
+      const { delegationId, responseId, approvals } = pending;
+      setPending(null);
+      setDelegating(true);
+      try {
+        const res = await fetch('/api/live/delegate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            responseId,
+            decisions: approvals.map((a) => ({
+              requestId: a.requestId,
+              approve: decisions[a.requestId],
+            })),
+            mcpServers: serversRef.current,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(String(data.error ?? res.status));
+        if (data.status === 'approval_required') {
+          setPending({
+            delegationId,
+            responseId: data.responseId,
+            approvals: data.approvals,
+            decisions: {},
+          });
+        } else {
+          client?.sendCommentary(delegationId, String(data.text ?? '結果なし'));
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        pushLog({ ts: Date.now(), kind: 'error', message: `delegation 継続失敗: ${msg}` });
+        client?.sendCommentary(delegationId, 'バックエンドの処理に失敗しました。');
+      } finally {
+        setDelegating(false);
+      }
+    },
+    [pending, pushLog]
+  );
 
   const statusText = () => {
     switch (state) {
@@ -137,9 +260,12 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
         return '待機中';
       case 'connecting':
         return '接続中...';
+      case 'closing':
+        return '終了処理中...';
       case 'error':
         return 'エラー (ログを確認してください)';
       case 'connected':
+        if (delegating) return 'バックエンド実行中...';
         if (speaking) return 'AI が話しています';
         if (userSpeaking) return '聞き取り中...';
         return '接続中 — 話しかけてください';
@@ -148,8 +274,9 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
 
   const statusColor = () => {
     if (state === 'error') return 'bg-red-500';
-    if (state === 'connected') return speaking ? 'bg-emerald-400' : 'bg-emerald-600';
-    if (state === 'connecting') return 'bg-amber-400';
+    if (state === 'connected')
+      return speaking || delegating ? 'bg-emerald-400' : 'bg-emerald-600';
+    if (state === 'connecting' || state === 'closing') return 'bg-amber-400';
     return 'bg-zinc-600';
   };
 
@@ -161,10 +288,10 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
           <span className="text-sm text-zinc-300">{statusText()}</span>
           <div className="ml-auto flex items-center gap-2">
             <select
-              className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-300"
+              className="max-w-28 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-300"
               value={voice}
               onChange={(e) => setVoice(e.target.value)}
-              disabled={connected || state === 'connecting'}
+              disabled={connected || state === 'connecting' || state === 'closing'}
               aria-label="音声の選択"
             >
               {VOICES.map((v) => (
@@ -189,7 +316,7 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
             <button
               type="button"
               onClick={connected ? stop : () => void start()}
-              disabled={state === 'connecting'}
+              disabled={state === 'connecting' || state === 'closing'}
               className={`rounded-md px-4 py-1.5 text-sm font-medium disabled:opacity-50 ${
                 connected
                   ? 'bg-red-900/70 text-red-100 hover:bg-red-800'
@@ -198,9 +325,11 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
             >
               {state === 'connecting'
                 ? '接続中...'
-                : connected
-                  ? '会話を終了'
-                  : '会話を開始'}
+                : state === 'closing'
+                  ? '終了中...'
+                  : connected
+                    ? '会話を終了'
+                    : '会話を開始'}
             </button>
           </div>
         </div>
@@ -211,50 +340,52 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
             className={`${inputClass} mt-2 h-16 resize-none`}
             value={instructions}
             onChange={(e) => setInstructions(e.target.value)}
-            disabled={connected || state === 'connecting'}
+            disabled={connected || state === 'connecting' || state === 'closing'}
           />
         </details>
       </section>
 
-      {approvals.length > 0 && (
+      {pending && (
         <section className="rounded-xl border border-amber-800/60 bg-amber-950/30 p-4">
           <h2 className="mb-2 text-sm font-semibold text-amber-200">
             MCP ツール承認リクエスト
           </h2>
-          {approvals.map((a) => (
-            <div key={a.id} className="mb-2 rounded-md bg-zinc-950/60 p-2">
-              <div className="text-sm text-zinc-200">
-                <span className="font-mono text-amber-300">{a.serverLabel}</span>
-                {' / '}
-                {a.toolName}
+          {pending.approvals.map((a) => {
+            const decided = a.requestId in pending.decisions;
+            return (
+              <div key={a.requestId} className="mb-2 rounded-md bg-zinc-950/60 p-2">
+                <div className="text-sm text-zinc-200">
+                  <span className="font-mono text-amber-300">{a.serverLabel}</span>
+                  {' / '}
+                  {a.toolName}
+                </div>
+                <pre className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap break-all text-xs text-zinc-400">
+                  {a.arguments}
+                </pre>
+                <div className="mt-2 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={decided}
+                    className="rounded bg-emerald-700 px-3 py-1 text-xs text-emerald-50 hover:bg-emerald-600 disabled:opacity-40"
+                    onClick={() => void decideApproval(a.requestId, true)}
+                  >
+                    許可
+                  </button>
+                  <button
+                    type="button"
+                    disabled={decided}
+                    className="rounded bg-zinc-800 px-3 py-1 text-xs text-zinc-200 hover:bg-zinc-700 disabled:opacity-40"
+                    onClick={() => void decideApproval(a.requestId, false)}
+                  >
+                    拒否
+                  </button>
+                  {decided && (
+                    <span className="self-center text-xs text-zinc-500">回答済み</span>
+                  )}
+                </div>
               </div>
-              <pre className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap break-all text-xs text-zinc-400">
-                {a.arguments}
-              </pre>
-              <div className="mt-2 flex gap-2">
-                <button
-                  type="button"
-                  className="rounded bg-emerald-700 px-3 py-1 text-xs text-emerald-50 hover:bg-emerald-600"
-                  onClick={() => {
-                    clientRef.current?.respondToApproval(a.id, true);
-                    setApprovals((prev) => prev.filter((x) => x.id !== a.id));
-                  }}
-                >
-                  許可
-                </button>
-                <button
-                  type="button"
-                  className="rounded bg-zinc-800 px-3 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
-                  onClick={() => {
-                    clientRef.current?.respondToApproval(a.id, false);
-                    setApprovals((prev) => prev.filter((x) => x.id !== a.id));
-                  }}
-                >
-                  拒否
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </section>
       )}
 
@@ -262,7 +393,7 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
         <div className="mb-2 flex-1 space-y-2 overflow-y-auto">
           {transcripts.length === 0 && (
             <p className="text-xs text-zinc-600">
-              「会話を開始」を押すとリアルタイム音声対話が始まります。ここに会話の文字起こしが表示されます。
+              「会話を開始」を押すと音声対話が始まります。ここに会話の文字起こしが表示されます。
             </p>
           )}
           {transcripts.map((t) => (
@@ -284,7 +415,7 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
         <div className="flex gap-2 pt-2">
           <input
             className={inputClass}
-            placeholder="テキストで送る (任意)"
+            placeholder="テキストで話しかける (マイク無しのテスト用)"
             value={textInput}
             onChange={(e) => setTextInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && sendText()}
@@ -304,7 +435,7 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
       <McpServerPanel
         servers={servers}
         onChange={handleServersChange}
-        disabled={state === 'connecting'}
+        disabled={state === 'connecting' || state === 'closing'}
       />
 
       <button

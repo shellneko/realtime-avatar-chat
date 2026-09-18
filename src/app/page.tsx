@@ -27,7 +27,7 @@ export default function Home() {
             Realtime Avatar Chat
           </h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Live2D アバター × OpenAI Realtime API (gpt-realtime) —
+            Live2D アバター × OpenAI GPT-Live (gpt-live-1) —
             ボタンを押すと音声対話が始まり、返答に合わせて口が動きます。
           </p>
         </header>

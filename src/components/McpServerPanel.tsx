@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import type { McpServerConfig } from '@/realtime/types';
+import type { McpServerConfig } from '@/live/types';
 
 interface McpServerPanelProps {
   servers: McpServerConfig[];

@@ -23,6 +23,7 @@ description: How to end-to-end test the Live2D avatar demo page (localhost:3000)
 - Saved screenshots are at native display resolution (1600x1200), but computer-tool coordinates are scaled (1024x768). Multiply tool coords by 1.5625 to crop the right region in the saved PNG. Cropping with tool coords on the raw PNG silently hits empty background (diffs of 0).
 - `wmctrl -r "Realtime Avatar Chat" -b add,maximized_vert,maximized_horz` to maximize; `-e 0,x,y,w,h` (real pixels) to resize for the ResizeObserver test.
 - Static asset GETs (model/motion/texture files under public/) are NOT logged in the Next dev log — use `performance.getEntriesByType('resource')` instead of grepping /tmp/next-dev.log.
+- **No audio devices on this box** (`/dev/snd` missing, `enumerateDevices()` → []). `getUserMedia` fails outright, so mic-dependent flows (voice session start) cannot run on the stock Chrome. Fix: relaunch Chrome with `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream` (plus `--autoplay-policy=no-user-gesture-required` for remote-audio autoplay), keeping the same `--user-data-dir=/home/ubuntu/.browser_data_dir` and `--remote-debugging-port=29229` — the computer/browser tools reattach fine. Working launcher script: `/tmp/relaunch-chrome.sh` (regenerate from `pgrep -af chrome` args if missing). The fake device emits a tone that can drive VAD; remote-AI audio still feeds the lip-sync analyser even with `--mute-audio` and no sound hardware.
 
 ## Devin Secrets Needed
 - none — fully client-side.

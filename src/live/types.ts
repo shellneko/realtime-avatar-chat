@@ -1,7 +1,7 @@
 /** UI で登録する MCP サーバの設定。localStorage に保存される。 */
 export interface McpServerConfig {
   id: string;
-  /** Realtime API の server_label (ツール呼び出しの識別子) */
+  /** MCP サーバ識別子 (server_label) */
   serverLabel: string;
   /** https のリモート MCP サーバ URL (OpenAI 側から到達可能である必要がある) */
   serverUrl: string;
@@ -16,6 +16,7 @@ export type ConnectionState =
   | 'idle'
   | 'connecting'
   | 'connected'
+  | 'closing'
   | 'error';
 
 export interface TranscriptEntry {
@@ -25,8 +26,9 @@ export interface TranscriptEntry {
   final: boolean;
 }
 
-export interface ApprovalRequest {
-  id: string;
+/** バックエンド (Responses API) が返してきた MCP 承認リクエスト */
+export interface McpApproval {
+  requestId: string;
   serverLabel: string;
   toolName: string;
   arguments: string;
@@ -41,10 +43,9 @@ export interface LogEntry {
 export interface StartOptions {
   voice: string;
   instructions: string;
-  mcpServers: McpServerConfig[];
 }
 
-export interface RealtimeClientCallbacks {
+export interface LiveClientCallbacks {
   onStateChange(state: ConnectionState): void;
   onSpeakingChange(speaking: boolean): void;
   onUserSpeechChange(speaking: boolean): void;
@@ -52,5 +53,6 @@ export interface RealtimeClientCallbacks {
   onAudioLevel(level: number): void;
   onTranscript(entry: TranscriptEntry): void;
   onLog(entry: LogEntry): void;
-  onApprovalRequest(request: ApprovalRequest): void;
+  /** Live モデルがバックエンドへ作業を委譲した (delegation.id) */
+  onDelegationCreated(delegationId: string): void;
 }

@@ -1,6 +1,6 @@
 # realtime-avatar-chat
 
-Next.js web app that displays an interactive Live2D 2D avatar you can talk to in realtime, built on the official **Live2D Cubism SDK for Web** (Cubism 5 SDK r.4) and the **OpenAI Realtime API** (`gpt-realtime-2.1`, speech-to-speech over WebRTC).
+Next.js web app that displays an interactive Live2D 2D avatar you can talk to in realtime, built on the official **Live2D Cubism SDK for Web** (Cubism 5 SDK r.4) and the **OpenAI Live API** (`gpt-live-1`, speech-to-speech over WebRTC with client delegation).
 
 ## Features
 
@@ -9,10 +9,11 @@ Next.js web app that displays an interactive Live2D 2D avatar you can talk to in
 - Pointer drag → avatar gaze follows the cursor
 - Tap/click on hit areas → plays `TapBody` motions
 - Premultiplied-alpha textures, HiDPI-aware canvas sizing
-- 音声対話: ボタンを押すと OpenAI Realtime API へ WebRTC 接続し、マイクでそのまま会話できる
+- 音声対話: ボタンを押すと OpenAI Live API (gpt-live-1) へ WebRTC 接続し、マイクでそのまま会話できる (フルデュープレックス: 話している途中で割り込める)
 - リップシンク: 応答音声の音量を WebAudio Analyser で解析し、アバターの口パクに反映
-- 文字起こし表示 (入力音声 + 応答音声の両方)
-- MCP: Web UI からリモート MCP サーバ (https URL) を登録すると、Realtime モデルがそのツールを呼び出せる。`mcp_approval` による承認フロー対応
+- 文字起こし表示 (入力音声 + 応答音声の delta)
+- MCP: Web UI からリモート MCP サーバ (https URL) を登録すると、委譲されたバックエンド処理 (Responses API) がそのツールを呼び出せる。`mcp_approval` による承認フロー対応
+- client delegation: `session.delegation.created` を受けて `/api/live/delegate` が Responses API + MCP で処理し、結果を `session.commentary.append` でモデルに返す
 
 ## Stack
 
@@ -23,9 +24,10 @@ Next.js web app that displays an interactive Live2D 2D avatar you can talk to in
   - `src/live2d/live2d-app.ts` — app wrapper (`Live2DApp` + `Live2DModel`)
   - `src/components/Live2DAvatar.tsx` — React component hosting the canvas
   - `public/live2d/Resources/<Model>/` — model data (`*.model3.json`, `.moc3`, textures, motions…)
-- OpenAI Realtime API:
-  - `src/app/api/realtime/session/route.ts` — mints ephemeral client secrets (`POST /v1/realtime/client_secrets`); the API key stays server-side
-  - `src/realtime/realtime-client.ts` — browser WebRTC client (mic, `oai-events` data channel, remote-audio analyser for lip sync, MCP lifecycle events)
+- OpenAI Live API (GPT-Live):
+  - `src/app/api/live/session/route.ts` — creates the session via `POST /v1/live/sessions` (unified WebRTC: forwards the browser SDP offer, returns the answer). API key stays server-side
+  - `src/app/api/live/delegate/route.ts` — client-delegation backend: runs delegated work through the Responses API with the registered MCP tools, including the `mcp_approval_request` / `mcp_approval_response` flow
+  - `src/live/live-client.ts` — browser WebRTC client (mic, `oai-events` data channel, remote-audio analyser for lip sync, transcript/delegation/session events)
   - `src/components/ChatPanel.tsx` + `McpServerPanel.tsx` — conversation UI and MCP server management (persisted to localStorage)
 
 ## Development
@@ -42,7 +44,7 @@ Requires Node 24 (`nvm use 24`). For voice chat the browser needs microphone acc
 
 ## MCP servers
 
-Register remote MCP servers from the UI (label + `https://` URL + optional bearer token). They are attached to the Realtime session via `session.tools` (`type: "mcp"`), and the OpenAI API calls them directly — so the URL must be publicly reachable (localhost URLs will not work). Example that works out of the box: `https://developers.openai.com/mcp` (OpenAI docs MCP).
+Register remote MCP servers from the UI (label + `https://` URL + optional bearer token). The session uses **client delegation**: when the Live model delegates a task, `src/app/api/live/delegate/route.ts` calls the Responses API with the registered servers as `type: "mcp"` tools and returns the result via `session.commentary.append`. MCP servers are called by OpenAI's backend, so URLs must be publicly reachable (localhost URLs will not work). Example that works out of the box: `https://developers.openai.com/mcp` (OpenAI docs MCP). Servers registered with 要承認 produce an approval prompt before the tool runs.
 
 ## Adding a model
 
