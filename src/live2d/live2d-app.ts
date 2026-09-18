@@ -560,6 +560,11 @@ export class Live2DApp {
     );
   }
 
+  /** リップシンク音量 (0.0-1.0) をモデルへ渡す。 */
+  setLipSync(value: number): void {
+    this._model?.setLipSyncValue(value);
+  }
+
   getModel(): Live2DModel | null {
     return this._model;
   }
