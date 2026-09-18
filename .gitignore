@@ -222,3 +222,11 @@ thumb
 sketch
 
 # End of https://www.toptal.com/developers/gitignore/api/python,react,macos
+
+# --- next.js (create-next-app) ---
+/.next/
+/out/
+/build
+*.tsbuildinfo
+next-env.d.ts
+.vercel
