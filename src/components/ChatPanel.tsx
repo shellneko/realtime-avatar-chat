@@ -420,7 +420,10 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
             placeholder="テキストで話しかける (委譲のテストは音声入力が必要)"
             value={textInput}
             onChange={(e) => setTextInput(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && sendText()}
+            // IME 変換確定の Enter (isComposing) では送信しない
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) sendText();
+            }}
             disabled={!connected}
           />
           <button
