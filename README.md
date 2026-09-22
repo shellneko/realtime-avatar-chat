@@ -37,11 +37,16 @@ Next.js web app that displays an interactive Live2D 2D avatar you can talk to in
 cp .env.example .env.local   # add your OpenAI API key
 npm install
 npm run dev                  # http://localhost:3000
+npm run dev:https            # https://localhost:3000 (自己署名証明書を自動生成)
 npm run build
 npm run lint
 ```
 
 Requires Node 24 (`nvm use 24`). For voice chat the browser needs microphone access (localhost is a secure context, so it just works).
+
+### HTTPS (ローカル開発)
+
+`npm run dev:https` は `next dev --experimental-https` で起動します。初回は mkcert ベースの証明書を `certificates/` に自動生成します (gitignore 済み)。mkcert の CA がローカルの信頼ストアにインストールされるため `https://localhost:3000` に警告なくアクセスできます。ブラウザが別マシンにある場合は、そのマシン側に mkcert の CA (`~/.local/share/mkcert/rootCA.pem`) をインストールしてください。独自証明書を使う場合は `--experimental-https-key <path>` / `--experimental-https-cert <path>` を指定します。
 
 ## MCP servers
 
