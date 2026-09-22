@@ -24,9 +24,10 @@ Next.js web app that displays an interactive Live2D 2D avatar you can talk to in
   - `src/live2d/live2d-app.ts` — app wrapper (`Live2DApp` + `Live2DModel`)
   - `src/components/Live2DAvatar.tsx` — React component hosting the canvas
   - `public/live2d/Resources/<Model>/` — model data (`*.model3.json`, `.moc3`, textures, motions…)
-- OpenAI Live API (GPT-Live):
-  - `src/app/api/live/session/route.ts` — creates the session via `POST /v1/live/sessions` (unified WebRTC: forwards the browser SDP offer, returns the answer). API key stays server-side
-  - `src/app/api/live/delegate/route.ts` — client-delegation backend: runs delegated work through the Responses API with the registered MCP tools, including the `mcp_approval_request` / `mcp_approval_response` flow
+- OpenAI Live API (GPT-Live), via the official `openai` Node SDK (server-side only):
+  - `src/app/api/live/session/route.ts` — `client.live.create()` (`/v1/live/sessions`, unified WebRTC: forwards the browser SDP offer, returns the answer). API key stays server-side
+  - `src/app/api/live/delegate/route.ts` — client-delegation backend: `client.responses.create()` with the registered MCP tools, including the `mcp_approval_request` / `mcp_approval_response` flow
+  - `src/live/openai-server.ts` — shared SDK client (singleton) + APIError → JSON mapping
   - `src/live/live-client.ts` — browser WebRTC client (mic, `oai-events` data channel, remote-audio analyser for lip sync, transcript/delegation/session events)
   - `src/components/ChatPanel.tsx` + `McpServerPanel.tsx` — conversation UI and MCP server management (persisted to localStorage)
 

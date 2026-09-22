@@ -1,4 +1,10 @@
-const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
+import { getOpenAIClient, openAIErrorResponse } from '@/live/openai-server';
+import type {
+  Response,
+  ResponseInputItem,
+  Tool,
+} from 'openai/resources/responses/responses';
+
 const DEFAULT_BACKEND_MODEL = 'gpt-5.6-terra';
 
 const BACKEND_INSTRUCTIONS = `あなたは音声アシスタントのバックエンドです。
@@ -20,26 +26,7 @@ interface ApprovalDecision {
   approve: boolean;
 }
 
-interface ResponsesOutputItem {
-  type?: string;
-  id?: string;
-  status?: string;
-  name?: string;
-  server_label?: string;
-  arguments?: string;
-  error?: { message?: string } | null;
-  content?: { type?: string; text?: string }[];
-}
-
-interface ResponsesPayload {
-  id?: string;
-  status?: string;
-  output?: ResponsesOutputItem[];
-  error?: { message?: string };
-  incomplete_details?: { reason?: string };
-}
-
-function buildMcpTools(servers: McpServerInput[]) {
+function buildMcpTools(servers: McpServerInput[]): Tool[] {
   return (servers ?? [])
     .filter((s) => s.enabled !== false && typeof s.serverUrl === 'string' && s.serverUrl)
     .map((s) => ({
@@ -51,58 +38,36 @@ function buildMcpTools(servers: McpServerInput[]) {
     }));
 }
 
-function summarize(data: ResponsesPayload) {
-  const output = data.output ?? [];
-  const approvals = output
+function summarize(data: Response) {
+  const approvals = data.output
     .filter((i) => i.type === 'mcp_approval_request')
     .map((i) => ({
-      requestId: String(i.id ?? ''),
-      serverLabel: String(i.server_label ?? ''),
-      toolName: String(i.name ?? ''),
-      arguments: String(i.arguments ?? ''),
+      requestId: i.id,
+      serverLabel: i.server_label,
+      toolName: i.name,
+      arguments: i.arguments,
     }));
-  const toolCalls = output
+  const toolCalls = data.output
     .filter((i) => i.type === 'mcp_call' || i.type === 'mcp_list_tools')
     .map((i) => ({
-      type: String(i.type),
-      name: String(i.name ?? i.type),
-      serverLabel: String(i.server_label ?? ''),
-      status: i.error ? 'failed' : String(i.status ?? 'completed'),
+      type: i.type,
+      name: i.type === 'mcp_call' ? i.name : i.type,
+      serverLabel: i.server_label,
+      status: i.type === 'mcp_call' && i.error ? 'failed' : 'completed',
     }));
-  const text = output
-    .filter((i) => i.type === 'message')
-    .flatMap((i) => i.content ?? [])
-    .filter((c) => c.type === 'output_text')
-    .map((c) => c.text ?? '')
-    .join('');
-  return { approvals, toolCalls, text };
-}
-
-async function callResponses(apiKey: string, payload: Record<string, unknown>) {
-  const res = await fetch(OPENAI_RESPONSES_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const detail = await res.text();
-    throw new Error(`Responses API error (${res.status}): ${detail}`);
-  }
-  return (await res.json()) as ResponsesPayload;
+  return { approvals, toolCalls, text: data.output_text };
 }
 
 /**
  * GPT-Live の client delegation バックエンド。
- * 会話コンテキスト + 登録済み MCP サーバを Responses API に渡して結果を返す。
+ * 会話コンテキスト + 登録済み MCP サーバを OpenAI SDK の
+ * client.responses.create() に渡して結果を返す。
  * 承認が必要な場合は approval_required と承認リクエスト一覧を返し、
  * クライアントが承認/拒否を決めて decisions 付きで再度呼ぶ。
  */
 export async function POST(request: Request) {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
+  const client = getOpenAIClient();
+  if (!client) {
     return Response.json(
       { error: 'OPENAI_API_KEY が設定されていません' },
       { status: 500 }
@@ -123,19 +88,19 @@ export async function POST(request: Request) {
   }
 
   const model = body.backendModel || DEFAULT_BACKEND_MODEL;
-  const tools = buildMcpTools(body.mcpServers ?? []);
 
   try {
-    let data: ResponsesPayload;
+    let data: Response;
     if (body.responseId && body.decisions) {
-      data = await callResponses(apiKey, {
+      const input: ResponseInputItem[] = body.decisions.map((d) => ({
+        type: 'mcp_approval_response',
+        approval_request_id: d.requestId,
+        approve: d.approve,
+      }));
+      data = await client.responses.create({
         model,
         previous_response_id: body.responseId,
-        input: body.decisions.map((d) => ({
-          type: 'mcp_approval_response',
-          approval_request_id: d.requestId,
-          approve: d.approve,
-        })),
+        input,
       });
     } else {
       const context = (body.context ?? '').trim();
@@ -145,11 +110,11 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      data = await callResponses(apiKey, {
+      data = await client.responses.create({
         model,
         instructions: BACKEND_INSTRUCTIONS,
         input: `以下は音声会話の直近の文字起こしです。\n\n${context}\n\nユーザーの最新の依頼に対応してください。`,
-        tools,
+        tools: buildMcpTools(body.mcpServers ?? []),
         tool_choice: 'auto',
         store: true,
       });
@@ -175,9 +140,6 @@ export async function POST(request: Request) {
       toolCalls,
     });
   } catch (e) {
-    return Response.json(
-      { error: e instanceof Error ? e.message : String(e) },
-      { status: 502 }
-    );
+    return openAIErrorResponse(e);
   }
 }
