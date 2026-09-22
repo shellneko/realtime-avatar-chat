@@ -9,7 +9,7 @@ const DEFAULT_BACKEND_MODEL = 'gpt-5.6-terra';
 
 const BACKEND_INSTRUCTIONS = `あなたは音声アシスタントのバックエンドです。
 会話の文字起こしからユーザーの最新の依頼を推定し、必要に応じてMCPツールを使って調査・実行してください。
-結果は音声で読み上げられるため、簡潔な日本語の口語体で返してください。
+結果は音声で読み上げられるため、簡潔な日本語の口語体で返してください (目安200〜400字。長い説明は要点に絞ってください)。
 ツールの生の出力やJSONはそのまま返さず、要点だけを伝えてください。
 依頼が不明確な場合は、何を確認すべきかを短く述べてください。`;
 
@@ -104,16 +104,12 @@ export async function POST(request: Request) {
       });
     } else {
       const context = (body.context ?? '').trim();
-      if (!context) {
-        return Response.json(
-          { error: 'context is required' },
-          { status: 400 }
-        );
-      }
       data = await client.responses.create({
         model,
         instructions: BACKEND_INSTRUCTIONS,
-        input: `以下は音声会話の直近の文字起こしです。\n\n${context}\n\nユーザーの最新の依頼に対応してください。`,
+        input: context
+          ? `以下は音声会話の直近の文字起こしです。\n\n${context}\n\nユーザーの最新の依頼に対応してください。`
+          : 'ユーザーの最新の依頼はまだ文字起こしされていません。音声会話で指示があったと想定し、委譲されたタスクとして一般的な対応を返してください。',
         tools: buildMcpTools(body.mcpServers ?? []),
         tool_choice: 'auto',
         store: true,

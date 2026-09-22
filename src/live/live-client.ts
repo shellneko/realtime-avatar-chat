@@ -188,16 +188,36 @@ export class LiveClient {
   private send(event: Record<string, unknown>): void {
     if (this.dc?.readyState === 'open') {
       this.dc.send(JSON.stringify(event));
+    } else {
+      this.log('error', `データチャネル未接続のため送信できません: ${String(event.type)}`);
     }
   }
 
-  /** 委譲された作業の結果をモデルに話させる (client delegation)。 */
+  /**
+   * 委譲された作業の結果をモデルに話させる (client delegation)。
+   * commentary.append の content は 500 トークン上限のため、
+   * 超過しそうな場合は分割して複数イベントで送る。
+   */
   sendCommentary(delegationId: string | null, content: string): void {
-    this.send({
-      type: 'session.commentary.append',
-      delegation_id: delegationId,
-      content,
-    });
+    const MAX_CHARS = 400;
+    if (content.length <= MAX_CHARS) {
+      this.send({
+        type: 'session.commentary.append',
+        delegation_id: delegationId,
+        content,
+      });
+      return;
+    }
+    let seq = 0;
+    for (let i = 0; i < content.length; i += MAX_CHARS) {
+      this.send({
+        type: 'session.commentary.append',
+        delegation_id: delegationId,
+        event_id: `commentary-${delegationId ?? 'session'}-${seq}`,
+        content: content.slice(i, i + MAX_CHARS),
+      });
+      seq += 1;
+    }
   }
 
   /** モデルに話させずコンテキストだけ注入する。 */
@@ -333,6 +353,11 @@ export class LiveClient {
         this.log('info', 'マイクのミュートを解除しました');
         break;
       case 'session.commentary.appended':
+        this.log(
+          'mcp',
+          `commentary を適用しました${event.client_event_id ? ` (${String(event.client_event_id)})` : ''}`
+        );
+        break;
       case 'session.thinking.appended':
       case 'session.instructions.appended':
         // ack — 詳細ログは省略
@@ -362,7 +387,10 @@ export class LiveClient {
 
   private describeError(event: Record<string, unknown>): string {
     const err = event.error as Record<string, unknown> | undefined;
-    return String(err?.message ?? err?.type ?? JSON.stringify(event).slice(0, 300));
+    const base = String(err?.message ?? err?.type ?? JSON.stringify(event).slice(0, 300));
+    const code = err?.code ? ` [${String(err.code)}]` : '';
+    const cid = event.client_event_id ? ` (cmd: ${String(event.client_event_id)})` : '';
+    return `${base}${code}${cid}`;
   }
 
   private log(kind: LogEntry['kind'], message: string): void {
