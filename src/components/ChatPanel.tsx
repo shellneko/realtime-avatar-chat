@@ -112,6 +112,9 @@ export default function ChatPanel({ onAudioLevel }: ChatPanelProps) {
       setDelegating(true);
       pushLog({ ts: Date.now(), kind: 'mcp', message: 'バックエンドに委譲されました' });
       client.sendThinking(delegationId, 'バックエンドで処理中です。');
+      // delegation.created はユーザー発話の末尾の input_transcript delta より
+      // 先に届きうるので、コンテキスト確定を少し待つ
+      await new Promise((r) => setTimeout(r, 700));
       try {
         const res = await fetch('/api/live/delegate', {
           method: 'POST',
