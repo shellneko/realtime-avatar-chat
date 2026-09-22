@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Live2DApp } from '@/live2d/live2d-app';
 
 export interface Live2DAvatarProps {
@@ -9,6 +9,12 @@ export interface Live2DAvatarProps {
   /** model3.json のファイル名 */
   modelJson: string;
   className?: string;
+  ref?: React.Ref<Live2DAvatarHandle>;
+}
+
+export interface Live2DAvatarHandle {
+  /** リップシンク音量 0.0-1.0 をセットする */
+  setLipSync(value: number): void;
 }
 
 type LoadState = 'loading' | 'ready' | 'error';
@@ -17,12 +23,19 @@ export default function Live2DAvatar({
   modelDir,
   modelJson,
   className,
+  ref,
 }: Live2DAvatarProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const appRef = useRef<Live2DApp | null>(null);
   const dragRef = useRef({ active: false, moved: false });
   const [state, setState] = useState<LoadState>('loading');
   const [error, setError] = useState<string | null>(null);
+
+  useImperativeHandle(ref, () => ({
+    setLipSync(value: number) {
+      appRef.current?.setLipSync(value);
+    },
+  }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
